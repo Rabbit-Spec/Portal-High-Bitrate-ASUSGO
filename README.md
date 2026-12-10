@@ -1,0 +1,122 @@
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Rabbit-Spec/Portal-High-Bitrate-Docker/main/app/static/readme-icon-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Rabbit-Spec/Portal-High-Bitrate-Docker/main/app/static/readme-icon-light.png" />
+    <img src="https://raw.githubusercontent.com/Rabbit-Spec/Portal-High-Bitrate-Docker/main/app/static/readme-icon-light.png" width="110" height="110" alt="PortalHighBitrate Icon" />
+  </picture>
+  <h1>PortalHighBitrate</h1>
+  <p><strong>解锁 PS Portal 局域网串流码率上限（华硕软件中心插件版）</strong></p>
+
+  <p><a href="https://github.com/Rabbit-Spec/Portal-High-Bitrate-ASUSGO/releases"><img src="https://img.shields.io/github/v/release/Rabbit-Spec/Portal-High-Bitrate-ASUSGO?label=Version&color=00B4D8&style=flat-square" alt="Version" /></a> <img src="https://img.shields.io/badge/Platform-KoolCenter%20hnd%20%7C%20ARMv7%20%26%20ARM64-7209B7?style=flat-square" alt="Platform" /> <img src="https://img.shields.io/badge/License-GPL--3.0-2EC4B6?style=flat-square" alt="License: GPL-3.0" /> <a href="https://space.bilibili.com/7135720"><img src="https://img.shields.io/badge/Bilibili-汤圆__Lyric-FB7299?style=flat-square" alt="Bilibili" /></a></p>
+
+  <p><strong>简体中文</strong> · <a href="https://github.com/Rabbit-Spec/Portal-High-Bitrate-ASUSGO/blob/main/README_EN.md">English</a></p>
+</div>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Rabbit-Spec/Portal-High-Bitrate-ASUSGO/main/docs/banner-dark.jpg" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Rabbit-Spec/Portal-High-Bitrate-ASUSGO/main/docs/banner-light.jpg" />
+    <img src="https://raw.githubusercontent.com/Rabbit-Spec/Portal-High-Bitrate-ASUSGO/main/docs/banner-light.jpg" width="860" alt="PortalHighBitrate Banner" />
+  </picture>
+</p>
+
+---
+
+## 功能说明
+
+- **路由器原生直跑**：直接在华硕梅林改版或 KoolCenter 官改固件上运行，无需额外配置 NAS、软路由或 Docker 容器。
+- **解锁串流码率上限**：突破 PS Portal 默认约 15 Mbps 的局域网串流码率限制，支持 `65 Mbps`、`100 Mbps`、`200 Mbps` 三档码率切换，改善画面模糊与运动色块，无需破解设备或改动硬件。
+- **双运行模式切换**：默认采用 **直连模式**，在主网桥握手瞬间介入改写参数，协商完成后画面通过交换机与 Wi-Fi 硬件直达，不占用路由器 CPU；同时提供 **兼容模式**，通过单网卡代转串流会话，适配开启局域网隔离防护或直连模式无法握手的环境。
+- **在线设备扫描与识别**：直接读取路由器 ARP 表与 DHCP 租约并识别 Sony / PlayStation / PS Portal OUI，下拉一键选填 IP 与 MAC，无需手动查地址。
+- **连接与断流自动感知**：开启后在后台自动待命，PS Portal 连接 PS5 时自动生效；断开串流后数秒内回落待命状态，支持系统防火墙重载后自动补全护栏规则。
+- **状态记忆与干净卸载**：配置保存于软件中心 DBus，重启或覆盖升级自动保留设置并自启；卸载时自动停止引擎、恢复 ARP 直连并清理 `iptables` 规则。
+
+---
+
+## 安装与卸载
+
+### 支持平台与实测环境
+
+| 项目 | 说明 |
+| :--- | :--- |
+| 目标平台 | `hnd`（博通 ARMv7 32 位与 ARMv8 AArch64） |
+| 二进制规格 | 双架构 `musl` 静态链接（`portal_engine_arm` + `portal_engine_arm64`），安装脚本按实机架构择优部署 |
+| 实测机型与固件 | 华硕 GT-BN96X（BCM96813，`3.0.0.6.102_42033` + KoolCenter `hnd` v1.9.66） |
+
+### 离线安装
+
+1. 前往 [Releases](https://github.com/Rabbit-Spec/Portal-High-Bitrate-ASUSGO/releases) 下载最新离线包 `portalbitrate.tar.gz`。
+2. 打开路由器管理后台，进入 **软件中心 → 离线安装**，上传 `portalbitrate.tar.gz` 完成安装。
+3. 卸载时可在软件中心已安装列表直接点击卸载，或通过 SSH 执行 `/koolshare/scripts/uninstall_portalbitrate.sh`。
+
+---
+
+## 使用说明
+
+1. 确保 PS5（或 PS5 Pro）与 PS Portal 处于同一二层局域网（默认网桥 `br0`），并在路由器无线设置中关闭 **AP 隔离 / 客户端隔离**（建议 PS5 使用有线网口连接）。
+2. 在软件中心打开 **PS Portal 串流码率增强**（支持 `ASUSWRT`、`ROG`、`天选 TS`、`TUF` 四套皮肤及 UI4）。
+3. 点击 **「刷新局域网设备」**，从在线设备下拉框选择 **PS5** 与 **PS Portal**（也可手动输入 IP，MAC 地址留空即可由引擎自动解析并记住）。
+4. 选择目标码率（`65 Mbps` / `100 Mbps` / `200 Mbps`）与运行模式（推荐 **直连模式**），勾选 **「开机自启并保持自动待命监听」** 后点击 **「保存并应用」**，状态变为 **`自动待命中`**。
+5. 若 PS Portal 当前已在串流中，断开并重新连接 PS5 后新码率生效；遇到异常可随时点击 **「恢复网络直连」**。
+
+---
+
+## 从源码编译与打包
+
+引擎源码位于 `src/`，通过 `musl` 静态交叉工具链（`aarch64-linux-musl-gcc` 与 `arm-linux-musleabi-gcc`）编译后由官方 `build.py` 打包：
+
+```bash
+git clone https://github.com/Rabbit-Spec/Portal-High-Bitrate-ASUSGO.git
+cd Portal-High-Bitrate-ASUSGO
+
+# 交叉编译双架构静态二进制并调用 build.py 打包
+./scripts-dev/build-musl.sh
+
+# 若 bin-hnd/ 已备好二进制，可直接打包 hnd 离线包
+python3 build.py --platform hnd
+```
+
+<details>
+<summary>软件中心（koolshare/rogsoft）上架元数据参考</summary>
+
+`modules.json` 条目：
+
+```json
+{
+    "module": "portalbitrate",
+    "branch": "main",
+    "git_source": "https://github.com/Rabbit-Spec/Portal-High-Bitrate-ASUSGO.git"
+}
+```
+
+平台文件映射规则（`schema: 2`）：
+
+```json
+{
+  "schema": 2,
+  "module": "portalbitrate",
+  "common": {
+    "include": ["install.sh", "uninstall.sh", "init.d", "scripts", "webs", "res"]
+  },
+  "platforms": {
+    "hnd": {
+      "copy": [
+        {"from": "bin-hnd/portal_engine_arm", "to": "bin/portal_engine_arm", "elf": {"bits": 32, "machine": 40}, "executable": true},
+        {"from": "bin-hnd/portal_engine_arm64", "to": "bin/portal_engine_arm64", "elf": {"bits": 64, "machine": 183}, "executable": true}
+      ]
+    }
+  }
+}
+```
+
+</details>
+
+---
+
+## 作者与开源协议
+
+- **作者**：[Rabbit-Spec](https://github.com/Rabbit-Spec)
+- **Bilibili 频道**：[汤圆_Lyric](https://space.bilibili.com/7135720)
+- **关联项目**：[Rabbit-Spec/Portal-High-Bitrate-Docker](https://github.com/Rabbit-Spec/Portal-High-Bitrate-Docker) · [Rabbit-Spec/SysPulse-macOS](https://github.com/Rabbit-Spec/SysPulse-macOS)
+- **开源协议**：本项目基于 GPL-3.0 协议开源。
+- **协议参考**：[atameric/ps5-portal-high-bitrate](https://github.com/atameric/ps5-portal-high-bitrate)
