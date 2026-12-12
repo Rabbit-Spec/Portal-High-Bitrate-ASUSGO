@@ -12,7 +12,7 @@ log_step() {
     echo "【$(TZ=UTC-8 date '+%Y年%m月%d日 %H:%M:%S' 2>/dev/null || echo 'INFO')】: $1"
 }
 
-version="0.0.6"
+version="0.0.7"
 if [ -f "$src/version" ]; then
     version=$(tr -d ' \r\n' < "$src/version")
 fi

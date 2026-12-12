@@ -138,7 +138,7 @@ input[type=button]:focus, button:focus { outline: none; }
     vertical-align: middle;
     margin-left: 4px;
 }
-.pb-table .pb-input-ip { width: 148px !important; }
+.pb-table .pb-input-ip { width: 168px !important; }
 .pb-table .pb-input-mac { width: 205px !important; }
 .pb-table .pb-input-iface { width: 96px !important; }
 .pb-table select.pb-select {
@@ -146,7 +146,7 @@ input[type=button]:focus, button:focus { outline: none; }
     padding: 2px 24px 2px 8px !important;
     font-size: 12px !important;
     vertical-align: middle !important;
-    max-width: 320px !important;
+    max-width: 300px !important;
 }
 .pb-field-row {
     display: inline-flex;
@@ -163,7 +163,7 @@ input[type=button]:focus, button:focus { outline: none; }
     align-items: center;
 }
 .pb-btn {
-    display: inline-flex !important;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
     height: 30px !important;
@@ -178,6 +178,9 @@ input[type=button]:focus, button:focus { outline: none; }
     width: auto !important;
     min-width: 0 !important;
     box-sizing: border-box !important;
+}
+.pb-hidden {
+    display: none !important;
 }
 .pb-btn:hover {
     background: rgba(255,255,255,0.16) !important;
@@ -695,8 +698,8 @@ function set_skin() {
 }
 
 function menu_hook(title, tab) {
-    tabtitle[tabtitle.length - 1] = new Array("", t("menu_sc"), t("title"));
-    tablink[tablink.length - 1] = new Array("", "Module_Softcenter.asp", "Module_portalbitrate.asp");
+    tabtitle[tabtitle.length - 1] = new Array("", t("title"));
+    tablink[tablink.length - 1] = new Array("", "Module_portalbitrate.asp");
 }
 
 function reload_Soft_Center() {
@@ -797,14 +800,14 @@ function updateActionButtons() {
         } else {
             saveBtn.text(t("btn_saved")).prop("disabled", true).removeClass("pb-btn-primary");
         }
-        toggleBtn.text(t("btn_stop")).removeClass("pb-btn-primary").show();
+        toggleBtn.text(t("btn_stop")).removeClass("pb-btn-primary pb-hidden").show();
     } else if (!dirty && hasValidIpPair(pbSavedConfig)) {
         saveBtn.text(t("btn_saved")).prop("disabled", true).removeClass("pb-btn-primary");
-        toggleBtn.text(t("btn_start")).addClass("pb-btn-primary").show();
+        toggleBtn.text(t("btn_start")).addClass("pb-btn-primary").removeClass("pb-hidden").show();
     } else {
         var canStart = hasValidIpPair(cur);
         saveBtn.text(t("btn_save_start")).prop("disabled", !canStart).toggleClass("pb-btn-primary", canStart);
-        toggleBtn.hide().removeClass("pb-btn-primary");
+        toggleBtn.addClass("pb-hidden").hide().removeClass("pb-btn-primary");
     }
 }
 
@@ -1346,7 +1349,7 @@ function init() {
 
                             <div class="pb-actions">
                                 <button type="button" id="pb_btn_save" class="pb-btn" onclick="applyConfig();" disabled="disabled">保存并启动</button>
-                                <button type="button" id="pb_btn_toggle" class="pb-btn" style="display:none;" onclick="toggleService();">启动服务</button>
+                                <button type="button" id="pb_btn_toggle" class="pb-btn pb-hidden" style="display:none;" onclick="toggleService();">启动服务</button>
                                 <button type="button" id="pb_btn_refresh" class="pb-btn" onclick="refreshDevices(true);" data-i18n="btn_refresh">刷新局域网设备</button>
                                 <button type="button" id="pb_btn_clear" class="pb-btn" onclick="clearLog();" data-i18n="btn_clear">清空日志</button>
                                 <button type="button" id="pb_btn_diag" class="pb-btn" onclick="exportDiag();" data-i18n="btn_diag">导出调试报告</button>

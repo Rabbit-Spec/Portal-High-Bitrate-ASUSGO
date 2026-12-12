@@ -103,7 +103,7 @@ write_status_output() {
         -v portip="$portal_ip" \
         -v portmac="$portal_mac" \
         -v dbg="${debug:-0}" \
-        -v ver="${mod_ver:-0.0.6}" \
+        -v ver="${mod_ver:-0.0.7}" \
         -v status_path="$STATUS_FILE" '
         function jesc(s) {
             gsub(/\\/, "\\\\", s)
