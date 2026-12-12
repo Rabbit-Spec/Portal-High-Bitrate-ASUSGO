@@ -120,10 +120,23 @@ input[type=button]:focus, button:focus { outline: none; }
 }
 .pb-table .pb-input {
     height: 28px !important;
+    margin-left: 0 !important;
     padding: 2px 8px !important;
     font-size: 12px !important;
     box-sizing: border-box !important;
     vertical-align: middle !important;
+}
+.pb-table .pb-input::placeholder {
+    color: rgba(255,255,255,0.55);
+}
+.pb-wrap.pb-light .pb-table .pb-input::placeholder {
+    color: rgba(15,23,42,0.48);
+}
+.pb-table td .pb-check-label {
+    color: inherit !important;
+    background-color: transparent !important;
+    vertical-align: middle;
+    margin-left: 4px;
 }
 .pb-table .pb-input-ip { width: 148px !important; }
 .pb-table .pb-input-mac { width: 205px !important; }
@@ -210,6 +223,10 @@ input[type=button]:focus, button:focus { outline: none; }
 #app[skin=TS] .pb-status-box,
 #app[skin=TX] .pb-status-box { border-color: rgba(46,217,195,0.35); }
 #app[skin=TUF] .pb-status-box { border-color: rgba(208,152,44,0.35); }
+#app[skin=ROG] #pb_log_area { border-color: rgba(207,10,44,0.42); }
+#app[skin=TS] #pb_log_area,
+#app[skin=TX] #pb_log_area { border-color: rgba(46,217,195,0.38); }
+#app[skin=TUF] #pb_log_area { border-color: rgba(208,152,44,0.38); }
 .pb-wrap.pb-light .pb-header { border-bottom-color: rgba(15,23,42,0.14); }
 .pb-wrap.pb-light .pb-title { color: #0f172a; }
 .pb-wrap.pb-light .pb-desc { color: #334155; }
@@ -1321,7 +1338,7 @@ function init() {
                                     <td>
                                         <label style="cursor:pointer;">
                                             <input type="checkbox" id="portalbitrate_debug" style="vertical-align:middle;" />
-                                            <span style="vertical-align:middle;margin-left:4px;" data-i18n="label_debug">输出详细抓包与 ASUSWRT 环境诊断日志（排错时开启，可点击下方“导出调试报告”）</span>
+                                            <span class="pb-check-label" data-i18n="label_debug">输出详细抓包与 ASUSWRT 环境诊断日志（排错时开启，可点击下方“导出调试报告”）</span>
                                         </label>
                                     </td>
                                 </tr>
@@ -1342,7 +1359,7 @@ function init() {
                             </div>
 
                             <div class="pb-footer">
-                                <span data-i18n="footer_repo">项目仓库:</span> <a href="https://github.com/Rabbit-Spec/Portal-High-Bitrate-ASUSGO" target="_blank">Rabbit-Spec/Portal-High-Bitrate-ASUSGO</a>
+                                <span data-i18n="footer_repo">项目仓库:</span> <a href="https://github.com/Rabbit-Spec/Portal-High-Bitrate-ASUSGO" target="_blank" rel="noopener noreferrer">Rabbit-Spec/Portal-High-Bitrate-ASUSGO</a>
                             </div>
                         </div>
                     </td>

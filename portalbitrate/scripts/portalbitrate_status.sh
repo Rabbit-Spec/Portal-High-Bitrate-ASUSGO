@@ -8,11 +8,12 @@ esac
 export KSROOT=/koolshare
 . "$KSROOT/scripts/base.sh"
 
-mkdir -p /tmp/upload /tmp/portalbitrate
+mkdir -p /tmp/upload /var/run/portalbitrate
 
 PID_FILE="/var/run/syspulse-portal/syspulse_psportal.pid"
-STATUS_FILE="/tmp/portalbitrate/status.json"
-LOG_FILE="/tmp/portalbitrate/engine.log"
+STATE_DIR="/var/run/portalbitrate"
+STATUS_FILE="$STATE_DIR/status.json"
+LOG_FILE="$STATE_DIR/engine.log"
 
 get_alive_pid() {
     [ -f "$PID_FILE" ] || return 1
@@ -32,7 +33,7 @@ get_alive_pid() {
 
 write_status_output() {
     out_file="/tmp/upload/portalbitrate_status.json"
-    tmp_file="${out_file}.tmp"
+    tmp_file="${out_file}.tmp.$$"
 
     alive_pid=$(get_alive_pid 2>/dev/null || true)
     [ -n "$alive_pid" ] || alive_pid=0
@@ -64,7 +65,7 @@ write_status_output() {
     portal_mac=""
     debug="0"
 
-    db_cache="/tmp/portalbitrate/.db_cache.$$"
+    db_cache="$STATE_DIR/.db_cache.$$"
     if which dbus >/dev/null 2>&1; then
         dbus list portalbitrate_ > "$db_cache" 2>/dev/null || true
         while IFS='=' read -r k v; do
@@ -102,7 +103,7 @@ write_status_output() {
         -v portip="$portal_ip" \
         -v portmac="$portal_mac" \
         -v dbg="${debug:-0}" \
-        -v ver="${mod_ver:-0.0.5}" \
+        -v ver="${mod_ver:-0.0.6}" \
         -v status_path="$STATUS_FILE" '
         function jesc(s) {
             gsub(/\\/, "\\\\", s)
@@ -143,7 +144,7 @@ write_status_output() {
 
 write_devices_output() {
     out_file="/tmp/upload/portalbitrate_devices.json"
-    tmp_file="${out_file}.tmp"
+    tmp_file="${out_file}.tmp.$$"
 
     wan_ifaces=" "
     if which nvram >/dev/null 2>&1; then
@@ -159,7 +160,7 @@ write_devices_output() {
         [ -d "$p" ] || continue
         name=${p##*/}
         case "$name" in
-            lo|tun*|tap*|wg*|ppp*|veth*|docker*|sit*|gre*|ifb*|teql*|ip6*|spu*|bcmsw*|bond*) continue ;;
+            lo|tun*|tap*|wg*|ppp*|veth*|docker*|sit*|gre*|ifb*|teql*|ip6*|spu*|bcmsw*|bond*|tailscale*|zt*) continue ;;
         esac
         case "$name" in
             br*) ;;
@@ -188,8 +189,8 @@ write_devices_output() {
     arp_file="/dev/null"
     [ -r /proc/net/arp ] && arp_file="/proc/net/arp"
 
-    custom_file="/tmp/portalbitrate/.custom_clients.$$"
-    static_file="/tmp/portalbitrate/.dhcp_static.$$"
+    custom_file="$STATE_DIR/.custom_clients.$$"
+    static_file="$STATE_DIR/.dhcp_static.$$"
     : > "$custom_file"
     : > "$static_file"
     if which nvram >/dev/null 2>&1; then
@@ -287,7 +288,7 @@ write_devices_output() {
             dev = $6
             if (fl !~ /^0x[0-9a-f]*[2367abef]$/) next
             if (mac == "00:00:00:00:00:00" || mac == "ff:ff:ff:ff:ff:ff") next
-            if (dev ~ /^(lo|tun|tap|wg|ppp|veth|docker)/) next
+            if (dev ~ /^(lo|tun|tap|wg|ppp|veth|docker|tailscale|zt)/) next
             if (dev !~ /^br/ && index(wan_ifaces, " " dev " ") > 0) next
             arp_mac[ip] = mac
             arp_dev[ip] = dev

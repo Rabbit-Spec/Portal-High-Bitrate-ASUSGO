@@ -12,24 +12,38 @@ log_step() {
     echo "【$(TZ=UTC-8 date '+%Y年%m月%d日 %H:%M:%S' 2>/dev/null || echo 'INFO')】: $1"
 }
 
-version="0.0.5"
+version="0.0.6"
 if [ -f "$src/version" ]; then
     version=$(tr -d ' \r\n' < "$src/version")
 fi
 
 [ -x "$ks/bin/dbus" ] || which dbus >/dev/null 2>&1 || { log_step "错误：未找到 dbus 命令"; exit 1; }
 
-# 升级安装前先平滑停止旧引擎，避免二进制文件被占用 (ETXTBSY)
-if [ -x "$ks/bin/portal_engine" ]; then
-    "$ks/bin/portal_engine" --stop >/dev/null 2>&1 || true
-fi
-killall portal_engine >/dev/null 2>&1 || true
-rm -f "$ks/bin/portal_engine"
+PID_FILE="/var/run/syspulse-portal/syspulse_psportal.pid"
 
-mkdir -p "$ks/bin" "$ks/scripts" "$ks/init.d" "$ks/webs" "$ks/res" /tmp/portalbitrate /tmp/upload /var/run/syspulse-portal || {
-    log_step "错误：创建插件目录失败"
-    exit 1
+stop_existing_engine() {
+    if [ -x "$ks/bin/portal_engine" ]; then
+        "$ks/bin/portal_engine" --stop >/dev/null 2>&1 || true
+    fi
+    if [ -f "$PID_FILE" ]; then
+        _pid=$(tr -cd '0-9' < "$PID_FILE" 2>/dev/null)
+        if [ -n "$_pid" ] && [ "$_pid" -gt 1 ] 2>/dev/null && kill -0 "$_pid" 2>/dev/null; then
+            _comm=""
+            [ -r "/proc/$_pid/comm" ] && _comm=$(cat "/proc/$_pid/comm" 2>/dev/null)
+            case "$_comm" in
+                portal_engine*)
+                    kill -TERM "$_pid" 2>/dev/null || true
+                    sleep 1
+                    kill -0 "$_pid" 2>/dev/null && kill -KILL "$_pid" 2>/dev/null || true
+                    ;;
+            esac
+        fi
+        rm -f "$PID_FILE"
+    fi
+    killall portal_engine >/dev/null 2>&1 || true
 }
+
+chmod 0755 "$src/bin/"* 2>/dev/null || true
 
 arch=$(uname -m 2>/dev/null || echo "unknown")
 chosen_bin=""
@@ -54,10 +68,19 @@ if [ -z "$chosen_bin" ]; then
     exit 1
 fi
 
-cp -fp "$chosen_bin" "$ks/bin/portal_engine" && chmod 0755 "$ks/bin/portal_engine" || {
-    log_step "错误：复制 portal_engine ($chosen_label) 失败"
+mkdir -p "$ks/bin" "$ks/scripts" "$ks/init.d" "$ks/webs" "$ks/res" /var/run/portalbitrate /tmp/upload /var/run/syspulse-portal || {
+    log_step "错误：创建插件目录失败"
     exit 1
 }
+
+# 升级安装前先平滑停止旧引擎，并使用临时文件原子替换二进制，避免失败时丢失旧文件或 ETXTBSY
+stop_existing_engine
+
+if ! cp -fp "$chosen_bin" "$ks/bin/portal_engine.new" || ! chmod 0755 "$ks/bin/portal_engine.new" || ! mv -f "$ks/bin/portal_engine.new" "$ks/bin/portal_engine"; then
+    rm -f "$ks/bin/portal_engine.new"
+    log_step "错误：复制 portal_engine ($chosen_label) 失败"
+    exit 1
+fi
 log_step "已安装引擎二进制 ($chosen_label, arch=$arch)"
 
 cp -f "$src/scripts/portalbitrate_config.sh" "$ks/scripts/" && \
@@ -79,7 +102,8 @@ ln -sf /koolshare/scripts/portalbitrate_config.sh "$ks/init.d/N99portalbitrate.s
 }
 
 cp -f "$src/webs/Module_portalbitrate.asp" "$ks/webs/" && \
-cp -f "$src/res/icon-portalbitrate.png" "$ks/res/" || {
+cp -f "$src/res/icon-portalbitrate.png" "$ks/res/" && \
+chmod 0644 "$ks/webs/Module_portalbitrate.asp" "$ks/res/icon-portalbitrate.png" || {
     log_step "错误：安装网页或图标文件失败"
     exit 1
 }
@@ -101,8 +125,9 @@ dbus set softcenter_module_portalbitrate_install=1 || {
 }
 
 if [ "$(dbus get portalbitrate_enable 2>/dev/null)" = "1" ]; then
-    "$ks/scripts/portalbitrate_config.sh" start >/dev/null 2>&1 || true
+    "$ks/scripts/portalbitrate_config.sh" start </dev/null >/dev/null 2>&1 || true
 fi
 
+sync
 log_step "PS Portal 串流码率增强 v$version 安装完成！"
 exit 0

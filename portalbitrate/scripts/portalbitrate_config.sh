@@ -5,7 +5,7 @@ export KSROOT=/koolshare
 
 ENGINE_BIN="$KSROOT/bin/portal_engine"
 PID_FILE="/var/run/syspulse-portal/syspulse_psportal.pid"
-STATE_DIR="/tmp/portalbitrate"
+STATE_DIR="/var/run/portalbitrate"
 STATUS_FILE="$STATE_DIR/status.json"
 LOG_FILE="$STATE_DIR/engine.log"
 DIAG_FILE="$STATE_DIR/diag_env.log"
@@ -24,7 +24,7 @@ case "$1" in
         fi
         ;;
 esac
-if [ -z "$ACTION" ]; then
+if [ -z "$HTTP_ID" ]; then
     case "${0##*/}" in
         N99*) ACTION="start_nat" ;;
     esac
@@ -201,7 +201,7 @@ collect_debug_env() {
         echo ""
         echo "=== Interfaces & Bridge ==="
         if has_cmd ip; then
-            ip -br addr 2>/dev/null || true
+            ip -br addr 2>/dev/null | awk -v tgt="$_iface" '($1 == tgt || $1 ~ /^br/) { print }' || true
         elif has_cmd ifconfig && is_valid_iface "$_iface"; then
             ifconfig "$_iface" 2>/dev/null || true
         fi
@@ -275,8 +275,8 @@ collect_debug_env() {
             echo "$_dk=$(db_get "$_dk")"
         done
         if has_cmd iptables-save; then
-            echo "--- iptables-save (summary, max 60 lines) ---"
-            iptables-save 2>/dev/null | grep -E '^\*|portal|SHADOWSOCKS|FANCYSS|MERLINCLASH|CLASH|br0' | head -n 60 || true
+            echo "--- iptables-save (portalbitrate summary, max 60 lines) ---"
+            iptables-save 2>/dev/null | grep -E '^\*|SYSPULSE_PORTAL|portal|'"$_iface" | grep -vE 'SHADOWSOCKS|FANCYSS|MERLINCLASH|CLASH' | head -n 60 || true
         fi
         if has_cmd ebtables; then
             echo "--- ebtables -L (max 40 lines) ---"
@@ -365,11 +365,15 @@ export_diag_report() {
     } > "${DIAG_EXPORT_FILE}.tmp" 2>/dev/null && mv -f "${DIAG_EXPORT_FILE}.tmp" "$DIAG_EXPORT_FILE"
 }
 
+json_clean() {
+    printf '%s' "$1" | tr -d '\r\n"\\'
+}
+
 write_stopped_status() {
     mkdir -p "$STATE_DIR"
     printf '{"pid":0,"state":"stopped","detail":"已停止","iface":"%s","mode":"direct","bitrate":"%s","ps5_ip":"%s","ps5_mac":"%s","portal_ip":"%s","portal_mac":"%s","guard":"none","updated":%s}\n' \
-        "$1" "$2" "$3" "$4" "$5" "$6" "$(date +%s 2>/dev/null || echo 0)" > "${STATUS_FILE}.tmp"
-    mv -f "${STATUS_FILE}.tmp" "$STATUS_FILE"
+        "$(json_clean "$1")" "$(json_clean "$2")" "$(json_clean "$3")" "$(json_clean "$4")" "$(json_clean "$5")" "$(json_clean "$6")" "$(date +%s 2>/dev/null || echo 0)" > "${STATUS_FILE}.tmp.$$"
+    mv -f "${STATUS_FILE}.tmp.$$" "$STATUS_FILE"
 }
 
 write_stopped_from_dbus() {
@@ -462,12 +466,15 @@ start_engine() {
 
     # 不传递 --parent-pid，并重定向所有描述符，防止 httpdb 等待子进程退出而卡死
     "$ENGINE_BIN" "$@" </dev/null >/dev/null 2>&1 &
-    sleep 1
-
-    if get_alive_pid >/dev/null 2>&1; then
-        echo "ok"
-        return 0
-    fi
+    _wait_i=0
+    while [ "$_wait_i" -lt 3 ]; do
+        sleep 1
+        if get_alive_pid >/dev/null 2>&1; then
+            echo "ok"
+            return 0
+        fi
+        _wait_i=$((_wait_i + 1))
+    done
     echo "start_failed"
     return 1
 }
