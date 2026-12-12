@@ -1,0 +1,550 @@
+#!/bin/sh
+
+export KSROOT=/koolshare
+[ -f "$KSROOT/scripts/base.sh" ] && . "$KSROOT/scripts/base.sh"
+
+ENGINE_BIN="$KSROOT/bin/portal_engine"
+PID_FILE="/var/run/syspulse-portal/syspulse_psportal.pid"
+STATE_DIR="/tmp/portalbitrate"
+STATUS_FILE="$STATE_DIR/status.json"
+LOG_FILE="$STATE_DIR/engine.log"
+DIAG_FILE="$STATE_DIR/diag_env.log"
+DIAG_EXPORT_FILE="/tmp/upload/portalbitrate_diag.txt"
+LOCK_DIR="$STATE_DIR/.start.lock"
+
+HTTP_ID=""
+ACTION="${1:-}"
+case "$1" in
+    ''|*[!0-9]*)
+        ;;
+    *)
+        if [ "${#1}" -le 8 ] && [ -n "${2:-}" ]; then
+            HTTP_ID="$1"
+            ACTION="$2"
+        fi
+        ;;
+esac
+if [ -z "$ACTION" ]; then
+    case "${0##*/}" in
+        N99*) ACTION="start_nat" ;;
+    esac
+fi
+
+reply_http() {
+    if [ -n "$HTTP_ID" ]; then
+        ID="$HTTP_ID"
+        http_response "$1"
+    fi
+}
+
+is_valid_iface() {
+    case "$1" in
+        ''|*[!a-zA-Z0-9._-]*) return 1 ;;
+    esac
+    [ "${#1}" -le 15 ] || return 1
+    [ -d "/sys/class/net/$1" ] || return 1
+    return 0
+}
+
+is_valid_ipv4() {
+    echo "$1" | awk -F. '
+        NF != 4 { exit 1 }
+        {
+            for (i = 1; i <= 4; i++) {
+                if ($i !~ /^[0-9]+$/ || $i + 0 < 0 || $i + 0 > 255) exit 1
+            }
+            a = $1 + 0; b = $2 + 0
+            if (a == 0 || a == 127 || a >= 224) exit 1
+            if (a == 169 && b == 254) exit 1
+        }
+        END { exit 0 }
+    '
+}
+
+normalize_mac() {
+    echo "$1" | tr 'A-F-' 'a-f:' | awk '
+        /^[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]$/ { print $0; exit 0 }
+        { exit 1 }
+    '
+}
+
+get_alive_pid() {
+    [ -f "$PID_FILE" ] || return 1
+    pid=$(tr -cd '0-9' < "$PID_FILE" 2>/dev/null)
+    [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    if [ -r "/proc/$pid/comm" ]; then
+        comm=$(cat "/proc/$pid/comm" 2>/dev/null)
+        case "$comm" in
+            portal_engine*) ;;
+            *) return 1 ;;
+        esac
+    fi
+    echo "$pid"
+    return 0
+}
+
+has_cmd() {
+    which "$1" >/dev/null 2>&1
+}
+
+nv_get() {
+    if has_cmd nvram; then
+        nvram get "$1" 2>/dev/null | tr -d '\r\000' || true
+    fi
+}
+
+db_get() {
+    if has_cmd dbus; then
+        dbus get "$1" 2>/dev/null | tr -d '\r\000' || true
+    fi
+}
+
+read_proc_val() {
+    if [ -r "$1" ]; then
+        tr -d '\r\n\000' < "$1" 2>/dev/null || true
+    fi
+}
+
+release_lock() {
+    [ -d "$LOCK_DIR" ] || return 0
+    _lpid=$(tr -cd '0-9' < "$LOCK_DIR/pid" 2>/dev/null || true)
+    if [ "$_lpid" = "$$" ]; then
+        rm -rf "$LOCK_DIR" 2>/dev/null || true
+    fi
+}
+
+acquire_lock() {
+    mkdir -p "$STATE_DIR"
+    _waited=0
+    _nopid=0
+    while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+        if [ -f "$LOCK_DIR/pid" ]; then
+            _nopid=0
+            _lpid=$(tr -cd '0-9' < "$LOCK_DIR/pid" 2>/dev/null || true)
+            if [ -z "$_lpid" ] || ! kill -0 "$_lpid" 2>/dev/null; then
+                rm -rf "$LOCK_DIR" 2>/dev/null || true
+                continue
+            fi
+        else
+            _nopid=$((_nopid + 1))
+            if [ "$_nopid" -ge 2 ]; then
+                rm -rf "$LOCK_DIR" 2>/dev/null || true
+                continue
+            fi
+        fi
+        _waited=$((_waited + 1))
+        if [ "$_waited" -ge 8 ]; then
+            rm -rf "$LOCK_DIR" 2>/dev/null || true
+            mkdir "$LOCK_DIR" 2>/dev/null && break
+            return 1
+        fi
+        sleep 1
+    done
+    printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || true
+    trap 'release_lock' EXIT INT TERM
+    return 0
+}
+
+collect_debug_env() {
+    mkdir -p "$STATE_DIR"
+
+    _iface=$(db_get portalbitrate_iface)
+    [ -n "$_iface" ] || _iface="br0"
+    _bitrate=$(db_get portalbitrate_bitrate)
+    _mode=$(db_get portalbitrate_mode)
+    _debug=$(db_get portalbitrate_debug)
+    _ps5_ip=$(db_get portalbitrate_ps5_ip)
+    _portal_ip=$(db_get portalbitrate_portal_ip)
+    _ps5_mac=$(db_get portalbitrate_ps5_mac)
+    _portal_mac=$(db_get portalbitrate_portal_mac)
+
+    _dt_model=""
+    [ -r /proc/device-tree/model ] && _dt_model=$(tr -d '\000\r\n' < /proc/device-tree/model 2>/dev/null || true)
+    _ks_valid=""
+    [ -r "$KSROOT/.valid" ] && _ks_valid=$(tr -d '\r\n' < "$KSROOT/.valid" 2>/dev/null || true)
+
+    {
+        echo "=== Timestamp & System ==="
+        echo "time: $(TZ=UTC-8 date '+%Y-%m-%d %H:%M:%S UTC+8' 2>/dev/null || date 2>/dev/null || echo unknown)"
+        echo "uptime: $(uptime 2>/dev/null || true)"
+        echo "uname: $(uname -a 2>/dev/null || true)"
+        echo "device_tree_model: ${_dt_model:-N/A}"
+
+        echo ""
+        echo "=== ASUSWRT NVRAM Whitelist ==="
+        for _k in \
+            productid odmpid model firmver buildno extendno \
+            sw_mode sc_skin ntp_ready lan_proto lan_stp lan_ifname lan_ifnames br0_ifnames \
+            fc_disable ctf_disable ctf_fa_mode runner_disable \
+            wl0_ap_isolate wl1_ap_isolate wl2_ap_isolate wl3_ap_isolate \
+            wl0_mode wl1_mode wl2_mode wl3_mode; do
+            echo "$_k=$(nv_get "$_k")"
+        done
+
+        echo ""
+        echo "=== SoftCenter & Plugin Config ==="
+        echo "softcenter_arch=$(db_get softcenter_arch)"
+        echo "softcenter_version=$(db_get softcenter_version)"
+        echo "softcenter_module_portalbitrate_version=$(db_get softcenter_module_portalbitrate_version)"
+        echo "koolshare_valid=$_ks_valid"
+        echo "portalbitrate_enable=$(db_get portalbitrate_enable)"
+        echo "portalbitrate_iface=$_iface"
+        echo "portalbitrate_bitrate=$_bitrate"
+        echo "portalbitrate_mode=$_mode"
+        echo "portalbitrate_debug=$_debug"
+        echo "portalbitrate_ps5_ip=$_ps5_ip"
+        echo "portalbitrate_ps5_mac=$_ps5_mac"
+        echo "portalbitrate_portal_ip=$_portal_ip"
+        echo "portalbitrate_portal_mac=$_portal_mac"
+
+        echo ""
+        echo "=== Interfaces & Bridge ==="
+        if has_cmd ip; then
+            ip -br addr 2>/dev/null || true
+        elif has_cmd ifconfig && is_valid_iface "$_iface"; then
+            ifconfig "$_iface" 2>/dev/null || true
+        fi
+        if has_cmd brctl; then
+            echo "--- brctl show ---"
+            brctl show 2>/dev/null || true
+        fi
+        if is_valid_iface "$_iface" && [ -d "/sys/class/net/$_iface" ]; then
+            _mtu=$(read_proc_val "/sys/class/net/$_iface/mtu")
+            _oper=$(read_proc_val "/sys/class/net/$_iface/operstate")
+            _carrier=$(read_proc_val "/sys/class/net/$_iface/carrier")
+            echo "--- sysfs $_iface (mtu=${_mtu:-?} operstate=${_oper:-?} carrier=${_carrier:-?}) ---"
+            if [ -d "/sys/class/net/$_iface/brif" ]; then
+                for _p in "/sys/class/net/$_iface/brif"/*; do
+                    [ -e "$_p" ] || continue
+                    _pn=${_p##*/}
+                    _po=$(read_proc_val "/sys/class/net/$_pn/operstate")
+                    _pc=$(read_proc_val "/sys/class/net/$_pn/carrier")
+                    echo "brif: $_pn operstate=${_po:-?} carrier=${_pc:-?}"
+                done
+            fi
+        fi
+
+        echo ""
+        echo "=== Kernel Forwarding & Target Neighbors ==="
+        for _pf in \
+            /proc/sys/net/ipv4/ip_forward \
+            /proc/sys/net/bridge/bridge-nf-call-iptables \
+            /proc/sys/net/bridge/bridge-nf-call-ip6tables \
+            /proc/sys/net/bridge/bridge-nf-call-arptables; do
+            if [ -r "$_pf" ]; then
+                echo "$_pf=$(read_proc_val "$_pf")"
+            else
+                echo "$_pf=N/A"
+            fi
+        done
+        if is_valid_ipv4 "$_ps5_ip" || is_valid_ipv4 "$_portal_ip"; then
+            if has_cmd ip; then
+                echo "--- ip neigh (filtered) ---"
+                ip neigh show 2>/dev/null | awk -v ip1="$_ps5_ip" -v ip2="$_portal_ip" '($1 == ip1 || $1 == ip2) { print }' || true
+            fi
+            if [ -r /proc/net/arp ]; then
+                echo "--- /proc/net/arp (filtered) ---"
+                awk -v ip1="$_ps5_ip" -v ip2="$_portal_ip" 'NR == 1 || $1 == ip1 || $1 == ip2 { print }' /proc/net/arp 2>/dev/null || true
+            fi
+        else
+            echo "target_neighbors: ps5_ip/portal_ip not configured"
+        fi
+
+        echo ""
+        echo "=== Hardware Offload & Kernel Modules ==="
+        if has_cmd fc; then
+            echo "--- fc status (top 20) ---"
+            fc status 2>/dev/null | head -n 20 || true
+        fi
+        if [ -r /sys/kernel/debug/hnat/hnat_version ]; then
+            echo "hnat_version: $(head -n 5 /sys/kernel/debug/hnat/hnat_version 2>/dev/null || true)"
+        fi
+        if [ -r /sys/kernel/debug/hnat/hnat_setting ]; then
+            echo "--- hnat_setting (top 30) ---"
+            head -n 30 /sys/kernel/debug/hnat/hnat_setting 2>/dev/null || true
+        fi
+        if has_cmd lsmod; then
+            echo "--- lsmod (filtered) ---"
+            lsmod 2>/dev/null | grep -E 'sfe|nss|ecm|hnat|mtk_ppe|fc|fcache|ctf|ebtable|br_netfilter|bridge' || true
+        fi
+
+        echo ""
+        echo "=== Proxy Flags & Firewall Summary ==="
+        for _dk in ss_basic_enable ss_basic_mode merlinclash_enable clash_enable shellcrash_enable; do
+            echo "$_dk=$(db_get "$_dk")"
+        done
+        if has_cmd iptables-save; then
+            echo "--- iptables-save (summary, max 60 lines) ---"
+            iptables-save 2>/dev/null | grep -E '^\*|portal|SHADOWSOCKS|FANCYSS|MERLINCLASH|CLASH|br0' | head -n 60 || true
+        fi
+        if has_cmd ebtables; then
+            echo "--- ebtables -L (max 40 lines) ---"
+            ebtables -L 2>/dev/null | head -n 40 || true
+        fi
+    } > "${DIAG_FILE}.tmp" 2>/dev/null && mv -f "${DIAG_FILE}.tmp" "$DIAG_FILE"
+}
+
+append_debug_summary_to_log() {
+    mkdir -p "$STATE_DIR"
+    _ts=$(TZ=UTC-8 date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "INFO")
+    _prod=$(nv_get productid)
+    [ -n "$_prod" ] || _prod=$(nv_get odmpid)
+    _fw="$(nv_get firmver)_$(nv_get buildno)$(nv_get extendno)"
+    _arch=$(uname -m 2>/dev/null || echo "?")
+    _valid=""
+    [ -r "$KSROOT/.valid" ] && _valid=$(tr -d '\r\n' < "$KSROOT/.valid" 2>/dev/null || true)
+    _krel=$(uname -r 2>/dev/null || echo "?")
+
+    _iface=$(db_get portalbitrate_iface)
+    [ -n "$_iface" ] || _iface="br0"
+    _mtu=$(read_proc_val "/sys/class/net/$_iface/mtu")
+    _br_members=""
+    if is_valid_iface "$_iface" && [ -d "/sys/class/net/$_iface/brif" ]; then
+        for _p in "/sys/class/net/$_iface/brif"/*; do
+            [ -e "$_p" ] || continue
+            _br_members="${_br_members:+${_br_members},}${_p##*/}"
+        done
+    fi
+    _sw=$(nv_get sw_mode)
+    _apiso="$(nv_get wl0_ap_isolate)/$(nv_get wl1_ap_isolate)/$(nv_get wl2_ap_isolate)"
+    _bnf=$(read_proc_val /proc/sys/net/bridge/bridge-nf-call-iptables)
+
+    _fc_dis=$(nv_get fc_disable)
+    _ctf_dis=$(nv_get ctf_disable)
+    _hnat="no"
+    [ -r /sys/kernel/debug/hnat/hnat_version ] && _hnat="yes"
+    _mods=""
+    if has_cmd lsmod; then
+        _mods=$(lsmod 2>/dev/null | awk '/sfe|nss|ecm|hnat|mtk_ppe|fcache|ctf|br_netfilter/ { printf "%s%s", (n++?",":""), $1 }' || true)
+    fi
+    _ss=$(db_get ss_basic_enable)
+    _mc=$(db_get merlinclash_enable)
+    _cl=$(db_get clash_enable)
+    _sc=$(db_get shellcrash_enable)
+
+    {
+        printf '[%s] [诊断] 机型=%s 固件=%s 架构=%s(%s) 内核=%s\n' \
+            "$_ts" "${_prod:-?}" "$_fw" "$_arch" "${_valid:-?}" "$_krel"
+        printf '[%s] [诊断] 网桥=%s(mtu=%s,成员=%s) sw_mode=%s ap_isolate=%s bridge_nf=%s\n' \
+            "$_ts" "$_iface" "${_mtu:-?}" "${_br_members:-none}" "${_sw:-?}" "$_apiso" "${_bnf:-N/A}"
+        printf '[%s] [诊断] 加速(fc_dis=%s,ctf_dis=%s,hnat=%s,mod=%s) 代理(ss=%s,mc=%s,clash=%s,sc=%s)\n' \
+            "$_ts" "${_fc_dis:-?}" "${_ctf_dis:-?}" "$_hnat" "${_mods:-none}" "${_ss:-0}" "${_mc:-0}" "${_cl:-0}" "${_sc:-0}"
+    } >> "$LOG_FILE" 2>/dev/null || true
+}
+
+export_diag_report() {
+    mkdir -p "$STATE_DIR" /tmp/upload
+    collect_debug_env
+
+    _alive_pid=$(get_alive_pid 2>/dev/null || echo 0)
+    {
+        echo "=== [1/3] ASUSWRT Environment Snapshot ==="
+        if [ -r "$DIAG_FILE" ]; then
+            cat "$DIAG_FILE"
+        else
+            echo "(diag_env.log not generated)"
+        fi
+
+        echo ""
+        echo "=== [2/3] Engine Runtime Status ==="
+        echo "alive_pid: $_alive_pid"
+        if [ -r "$STATUS_FILE" ]; then
+            cat "$STATUS_FILE"
+        else
+            echo "(status.json not found)"
+        fi
+
+        echo ""
+        echo "=== [3/3] Engine Log (last 500 lines) ==="
+        if [ -r "$LOG_FILE" ]; then
+            tail -n 500 "$LOG_FILE"
+        else
+            echo "(engine.log not found)"
+        fi
+    } > "${DIAG_EXPORT_FILE}.tmp" 2>/dev/null && mv -f "${DIAG_EXPORT_FILE}.tmp" "$DIAG_EXPORT_FILE"
+}
+
+write_stopped_status() {
+    mkdir -p "$STATE_DIR"
+    printf '{"pid":0,"state":"stopped","detail":"已停止","iface":"%s","mode":"direct","bitrate":"%s","ps5_ip":"%s","ps5_mac":"%s","portal_ip":"%s","portal_mac":"%s","guard":"none","updated":%s}\n' \
+        "$1" "$2" "$3" "$4" "$5" "$6" "$(date +%s 2>/dev/null || echo 0)" > "${STATUS_FILE}.tmp"
+    mv -f "${STATUS_FILE}.tmp" "$STATUS_FILE"
+}
+
+write_stopped_from_dbus() {
+    _iface=$(dbus get portalbitrate_iface)
+    _bitrate=$(dbus get portalbitrate_bitrate)
+    _ps5_ip=$(dbus get portalbitrate_ps5_ip)
+    _ps5_mac=$(dbus get portalbitrate_ps5_mac)
+    _portal_ip=$(dbus get portalbitrate_portal_ip)
+    _portal_mac=$(dbus get portalbitrate_portal_mac)
+    write_stopped_status "${_iface:-br0}" "${_bitrate:-100M}" "$_ps5_ip" "$_ps5_mac" "$_portal_ip" "$_portal_mac"
+}
+
+stop_engine() {
+    if [ -x "$ENGINE_BIN" ]; then
+        "$ENGINE_BIN" --stop >/dev/null 2>&1 || true
+    fi
+    pid=$(get_alive_pid 2>/dev/null || true)
+    if [ -n "$pid" ]; then
+        kill -TERM "$pid" 2>/dev/null || true
+        sleep 1
+        kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null || true
+    fi
+    rm -f "$PID_FILE"
+}
+
+start_engine() {
+    mkdir -p "$STATE_DIR" /var/run/syspulse-portal
+
+    iface=$(dbus get portalbitrate_iface)
+    [ -n "$iface" ] || iface="br0"
+    ps5_ip=$(dbus get portalbitrate_ps5_ip)
+    portal_ip=$(dbus get portalbitrate_portal_ip)
+    ps5_mac_raw=$(dbus get portalbitrate_ps5_mac)
+    portal_mac_raw=$(dbus get portalbitrate_portal_mac)
+    bitrate=$(dbus get portalbitrate_bitrate)
+    debug=$(dbus get portalbitrate_debug)
+
+    if ! is_valid_iface "$iface"; then
+        echo "invalid_iface"
+        return 1
+    fi
+    if ! is_valid_ipv4 "$ps5_ip" || ! is_valid_ipv4 "$portal_ip"; then
+        echo "invalid_ip"
+        return 1
+    fi
+    if [ "$ps5_ip" = "$portal_ip" ]; then
+        echo "same_ip"
+        return 1
+    fi
+    if [ ! -x "$ENGINE_BIN" ]; then
+        echo "missing_engine"
+        return 1
+    fi
+
+    case "$bitrate" in
+        65M|100M|200M) ;;
+        *) bitrate="100M" ;;
+    esac
+    engine_mode="direct"
+    dbus set portalbitrate_mode=direct >/dev/null 2>&1 || true
+
+    ps5_mac=""
+    if [ -n "$ps5_mac_raw" ]; then
+        ps5_mac=$(normalize_mac "$ps5_mac_raw" 2>/dev/null || true)
+    fi
+    portal_mac=""
+    if [ -n "$portal_mac_raw" ]; then
+        portal_mac=$(normalize_mac "$portal_mac_raw" 2>/dev/null || true)
+    fi
+
+    stop_engine
+
+    if [ "$debug" = "1" ]; then
+        collect_debug_env
+        append_debug_summary_to_log
+    fi
+
+    set -- \
+        --interface "$iface" \
+        --bitrate "$bitrate" \
+        --mode "$engine_mode" \
+        --ps5 "$ps5_ip" \
+        --portal "$portal_ip" \
+        --watch \
+        --status-file "$STATUS_FILE" \
+        --log-file "$LOG_FILE"
+    [ -n "$ps5_mac" ] && set -- "$@" --ps5-mac "$ps5_mac"
+    [ -n "$portal_mac" ] && set -- "$@" --portal-mac "$portal_mac"
+    [ "$debug" = "1" ] && set -- "$@" --debug
+
+    # 不传递 --parent-pid，并重定向所有描述符，防止 httpdb 等待子进程退出而卡死
+    "$ENGINE_BIN" "$@" </dev/null >/dev/null 2>&1 &
+    sleep 1
+
+    if get_alive_pid >/dev/null 2>&1; then
+        echo "ok"
+        return 0
+    fi
+    echo "start_failed"
+    return 1
+}
+
+do_restore() {
+    iface=$(dbus get portalbitrate_iface)
+    [ -n "$iface" ] || iface="br0"
+    ps5_ip=$(dbus get portalbitrate_ps5_ip)
+    portal_ip=$(dbus get portalbitrate_portal_ip)
+
+    dbus set portalbitrate_enable=0
+    stop_engine
+
+    if [ -x "$ENGINE_BIN" ] && is_valid_iface "$iface"; then
+        set -- --restore --interface "$iface"
+        is_valid_ipv4 "$ps5_ip" && set -- "$@" --ps5 "$ps5_ip"
+        is_valid_ipv4 "$portal_ip" && set -- "$@" --portal "$portal_ip"
+        "$ENGINE_BIN" "$@" >/dev/null 2>&1 || true
+    fi
+    write_stopped_from_dbus
+}
+
+case "$ACTION" in
+    apply)
+        acquire_lock || true
+        if [ "$(dbus get portalbitrate_enable)" = "1" ]; then
+            res=$(start_engine || true)
+            if [ "$res" != "ok" ]; then
+                dbus set portalbitrate_enable=0
+            fi
+            reply_http "${res:-start_failed}"
+        else
+            stop_engine
+            write_stopped_from_dbus
+            reply_http "ok"
+        fi
+        ;;
+    start|restart)
+        acquire_lock || true
+        dbus set portalbitrate_enable=1
+        res=$(start_engine || true)
+        reply_http "${res:-start_failed}"
+        ;;
+    stop)
+        acquire_lock || true
+        dbus set portalbitrate_enable=0
+        stop_engine
+        write_stopped_from_dbus
+        reply_http "ok"
+        ;;
+    restore)
+        acquire_lock || true
+        do_restore
+        reply_http "ok"
+        ;;
+    clear_log)
+        mkdir -p "$STATE_DIR"
+        : > "$LOG_FILE"
+        reply_http "ok"
+        ;;
+    diag_export)
+        export_diag_report
+        reply_http "ok"
+        ;;
+    start_nat)
+        if [ "$(dbus get portalbitrate_enable)" = "1" ]; then
+            acquire_lock || true
+            pid=$(get_alive_pid 2>/dev/null || true)
+            if [ -n "$pid" ]; then
+                kill -USR1 "$pid" 2>/dev/null || true
+            else
+                start_engine >/dev/null 2>&1 || true
+            fi
+        fi
+        ;;
+    *)
+        reply_http "invalid_action"
+        exit 1
+        ;;
+esac
