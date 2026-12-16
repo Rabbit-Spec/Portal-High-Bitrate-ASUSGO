@@ -1,0 +1,8 @@
+.DS_Store
+._*
+.plugin-build*
+__pycache__/
+*.pyc
+dist/
+/portalbitrate.tar.gz
+/version
